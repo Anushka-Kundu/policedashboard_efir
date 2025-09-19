@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Fallback collection group rule for any 'items' subcollection under alerts to ensure
+    // collectionGroup('items') can authorize police reads while we debug path scoping.
+    match /{path=**}/items/{docId} {
+      allow list, get: if request.auth != null && (
+        (request.auth.token.role != null && request.auth.token.role == 'police') ||
+        (request.auth.token.roles is list && 'police' in request.auth.token.roles)
+      );
+      // Do NOT leave write open here; we still scope writes below. Reads only fallback.
+    }
+
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isPolice() {
+      return isAuth() && (
+        (request.auth.token.role != null && request.auth.token.role == 'police') ||
+        (request.auth.token.roles is list && 'police' in request.auth.token.roles)
+      );
+    }
+
+    // Users collection (optional user profile docs)
+    match /users/{userId} {
+      // Allow the owner to read/update their own profile; police can read.
+      allow get: if isAuth() && (request.auth.uid == userId || isPolice());
+      // Listing users is restricted to police (prevent broad enumeration by normal users)
+      allow list: if isPolice();
+      allow create: if isAuth() && request.auth.uid == userId;
+      allow update: if isAuth() && request.auth.uid == userId;
+      // Prevent deletes by default
+      allow delete: if false;
+
+      // Alerts subtree: users/{userId}/alerts/{state}/items/{alertId}
+      match /alerts/{state}/items/{alertId} {
+        // Targeted rule (will coexist with the fallback above). Once verified working, remove fallback.
+        allow get, list: if isAuth() && (isPolice() || request.auth.uid == userId);
+        // Temporarily relax create validation to rule out schema mismatch issues.
+        allow create: if isAuth() && request.auth.uid == userId && state == 'active';
+        allow create: if isPolice() && state == 'past';
+        allow delete: if isPolice() && state == 'active';
+        allow update: if false;
+      }
+    }
+  }
+}
